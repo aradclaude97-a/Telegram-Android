@@ -1,0 +1,22 @@
+name: Build APK
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - name: Set API keys
+        run: |
+          sed -i "s/APP_ID = 0/APP_ID = ${{ secrets.API_ID }}/" TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
+          sed -i "s/APP_HASH = \"\"/APP_HASH = \"${{ secrets.API_HASH }}\"/" TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
+      - name: Build
+        run: ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app
+          path: "**/*.apk"
