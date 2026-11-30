@@ -9,7 +9,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-            - name: Accept SDK licenses
+      - name: Accept SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
       - name: Set API keys
         run: |
