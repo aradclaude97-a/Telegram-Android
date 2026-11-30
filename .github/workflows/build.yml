@@ -9,7 +9,8 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - uses: android-actions/setup-android@v3
+            - name: Accept SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
       - name: Set API keys
         run: |
           sed -i "s/APP_ID = 0/APP_ID = ${{ secrets.API_ID }}/" TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
