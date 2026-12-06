@@ -9,6 +9,7 @@
 package org.telegram.ui.Cells;
 
 import org.telegram.messenger.FileLog;
+
 import static org.telegram.messenger.AndroidUtilities.dp;
 import static org.telegram.messenger.LocaleController.getString;
 
@@ -18,6 +19,7 @@ import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.icu.number.Scale;
 import android.text.TextUtils;
 import android.util.TypedValue;
@@ -62,6 +64,7 @@ import org.telegram.ui.LaunchActivity;
 import org.telegram.ui.NotificationsSettingsActivity;
 import org.telegram.ui.Stories.StoriesListPlaceProvider;
 import org.telegram.ui.Stories.StoriesUtilities;
+
 import java.util.HashSet;
 
 public class UserCell extends FrameLayout implements NotificationCenter.NotificationCenterDelegate, Theme.Colorable {
@@ -79,6 +82,8 @@ public class UserCell extends FrameLayout implements NotificationCenter.Notifica
     private final AnimatedEmojiDrawable.SwapAnimatedEmojiDrawable botVerification;
     private final AnimatedEmojiDrawable.SwapAnimatedEmojiDrawable emojiStatus;
     private ImageView closeView;
+    private Drawable mutualDrawable;
+
     protected Theme.ResourcesProvider resourcesProvider;
 
     protected AvatarDrawable avatarDrawable;
@@ -90,7 +95,6 @@ public class UserCell extends FrameLayout implements NotificationCenter.Notifica
     private CharSequence currentStatus;
     private int currentId;
     private int currentDrawable;
-
     private boolean selfAsSavedMessages;
 
     private String query;
@@ -104,6 +108,7 @@ public class UserCell extends FrameLayout implements NotificationCenter.Notifica
     private int statusOnlineColor;
 
     public boolean needDivider;
+
     public StoriesUtilities.AvatarStoryParams storyParams = new StoriesUtilities.AvatarStoryParams(false) {
         @Override
         public void openStory(long dialogId, Runnable onDone) {
@@ -135,9 +140,9 @@ public class UserCell extends FrameLayout implements NotificationCenter.Notifica
     }
 
     private final int padding;
-
     public UserCell(Context context, int padding, int checkbox, boolean admin, boolean needAddButton, Theme.ResourcesProvider resourcesProvider) {
         super(context);
+
         this.resourcesProvider = resourcesProvider;
 
         int additionalPadding;
@@ -151,6 +156,7 @@ public class UserCell extends FrameLayout implements NotificationCenter.Notifica
             addButton.setText(getString(R.string.Add));
             addButton.setPadding(dp(17), 0, dp(17), 0);
             addView(addButton, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, 28, Gravity.TOP | (LocaleController.isRTL ? Gravity.LEFT : Gravity.RIGHT), LocaleController.isRTL ? 14 : 0, 15, LocaleController.isRTL ? 0 : 14, 0));
+
             additionalPadding = (int) Math.ceil((addButton.getPaint().measureText(addButton.getText().toString()) + dp(34 + 14)) / AndroidUtilities.density);
         } else {
             additionalPadding = 0;
@@ -240,6 +246,7 @@ public class UserCell extends FrameLayout implements NotificationCenter.Notifica
     public void setAvatarPadding(int padding) {
         setAvatarPadding(padding, 0);
     }
+
     public void setAvatarPadding(int padding, int paddingText) {
         LayoutParams layoutParams = (LayoutParams) avatarImageView.getLayoutParams();
         layoutParams.leftMargin = dp(LocaleController.isRTL ? 0 : 7 + padding);
@@ -425,7 +432,6 @@ public class UserCell extends FrameLayout implements NotificationCenter.Notifica
                 text += ", Auto";
             }
         }
-
         if (DialogObject.isEncryptedDialog(exception.did)) {
             TLRPC.EncryptedChat encryptedChat = MessagesController.getInstance(currentAccount).getEncryptedChat(DialogObject.getEncryptedChatId(exception.did));
             if (encryptedChat != null) {
@@ -477,9 +483,7 @@ public class UserCell extends FrameLayout implements NotificationCenter.Notifica
         }
     }
 
-
     private boolean callCellStyle;
-
     public void setCallCellStyle(int padding) {
         callCellStyle = true;
         nameTextView.setTextSize(15);
@@ -493,12 +497,11 @@ public class UserCell extends FrameLayout implements NotificationCenter.Notifica
         }
     }
 
-
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         super.onMeasure(
-            MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.EXACTLY),
-            MeasureSpec.makeMeasureSpec(dp(callCellStyle ? 56 : 58) + (needDivider ? 1 : 0), MeasureSpec.EXACTLY));
+                MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(dp(callCellStyle ? 56 : 58) + (needDivider ? 1 : 0), MeasureSpec.EXACTLY));
     }
 
     private boolean customStatusColors;
@@ -672,6 +675,7 @@ public class UserCell extends FrameLayout implements NotificationCenter.Notifica
             }
             nameTextView.setText(name);
         }
+
         long botVerificationIcon = 0;
         if (currentUser != null) {
             botVerificationIcon = DialogObject.getBotVerificationIcon(currentUser);
@@ -686,6 +690,19 @@ public class UserCell extends FrameLayout implements NotificationCenter.Notifica
             botVerification.setColor(Theme.getColor(Theme.key_chats_verifiedBackground, resourcesProvider));
             nameTextView.setLeftDrawable(botVerification);
         }
+
+        // Mutual contact marker: green dot next to the name
+        if (currentUser != null && currentUser.mutual_contact && !currentUser.self) {
+            if (mutualDrawable == null) {
+                GradientDrawable dot = new GradientDrawable();
+                dot.setShape(GradientDrawable.OVAL);
+                dot.setColor(0xFF4CAF50);
+                dot.setSize(dp(8), dp(8));
+                mutualDrawable = dot;
+            }
+            nameTextView.setLeftDrawable(mutualDrawable);
+        }
+
         if (currentUser != null && MessagesController.getInstance(currentAccount).isPremiumUser(currentUser) && !MessagesController.getInstance(currentAccount).premiumFeaturesBlocked()) {
             if (DialogObject.getEmojiStatusDocumentId(currentUser.emoji_status) != 0) {
                 emojiStatus.set(DialogObject.getEmojiStatusDocumentId(currentUser.emoji_status), false);
@@ -712,6 +729,7 @@ public class UserCell extends FrameLayout implements NotificationCenter.Notifica
             nameTextView.setRightDrawable(null);
             nameTextView.setRightDrawableTopPadding(0);
         }
+
         if (currentStatus != null) {
             statusTextView.setTextColor(statusColor);
             CharSequence status = currentStatus;
@@ -752,8 +770,7 @@ public class UserCell extends FrameLayout implements NotificationCenter.Notifica
             avatarImageView.setImageDrawable(avatarDrawable);
         }
 
-        avatarImageView.setRoundRadius(isCommunity ? dp(46 * 20 / 72f) :
-                (currentChat != null && currentChat.forum ? dp(14) : dp(24)));
+        avatarImageView.setRoundRadius(isCommunity ? dp(46 * 20 / 72f) : (currentChat != null && currentChat.forum ? dp(14) : dp(24)));
 
         ThemeBind.textColor(nameTextView, Theme.key_windowBackgroundWhiteBlackText, resourcesProvider);
     }
@@ -762,9 +779,9 @@ public class UserCell extends FrameLayout implements NotificationCenter.Notifica
     protected boolean drawChild(@NonNull Canvas canvas, View child, long drawingTime) {
         if (isCommunity && child == avatarImageView) {
             DrawableUtils.drawCommunityCardDrawable(canvas, Theme.dialogs_communityCardsDrawable,
-                child.getX() + child.getWidth() / 2f,
-                child.getY() + child.getHeight() / 2f,
-                child.getHeight());
+                    child.getX() + child.getWidth() / 2f,
+                    child.getY() + child.getHeight() / 2f,
+                    child.getHeight());
         }
         return super.drawChild(canvas, child, drawingTime);
     }
@@ -790,6 +807,7 @@ public class UserCell extends FrameLayout implements NotificationCenter.Notifica
             FileLog.e(e);
         }
     }
+
     @Override
     public void addColorKeys(HashSet<Integer> colors) {
         colors.add(Theme.key_windowBackgroundWhiteGrayText);
