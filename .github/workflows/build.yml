@@ -3,6 +3,7 @@ on: workflow_dispatch
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -11,14 +12,19 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
       - name: Accept SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
       - name: Set API keys
         run: |
-          sed -i "s/APP_ID = 0/APP_ID = ${{ secrets.API_ID }}/" TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
-          sed -i "s/APP_HASH = \"\"/APP_HASH = \"${{ secrets.API_HASH }}\"/" TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
+          F=TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
+          sed -i -E "s/APP_ID = [0-9]+/APP_ID = ${{ secrets.API_ID }}/" $F
+          sed -i -E "s/APP_HASH = \"[^\"]*\"/APP_HASH = \"${{ secrets.API_HASH }}\"/" $F
+          grep -q "APP_ID = ${{ secrets.API_ID }}" $F || { echo "APP_ID was NOT replaced"; exit 1; }
+          grep -q "APP_HASH = \"${{ secrets.API_HASH }}\"" $F || { echo "APP_HASH was NOT replaced"; exit 1; }
+          echo "API keys replaced OK"
       - name: Build
-        run: ./gradlew :TMessagesProj_App:assembleAfatRelease
+        run: ./gradlew :TMessagesProj_App:assembleAfatRelease --build-cache --parallel -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g"
       - uses: actions/upload-artifact@v4
         with:
           name: app
