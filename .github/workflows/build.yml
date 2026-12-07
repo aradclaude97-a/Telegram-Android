@@ -23,6 +23,8 @@ jobs:
           grep -q "APP_ID = ${{ secrets.API_ID }}" $F || { echo "APP_ID was NOT replaced"; exit 1; }
           grep -q "APP_HASH = \"${{ secrets.API_HASH }}\"" $F || { echo "APP_HASH was NOT replaced"; exit 1; }
           echo "API keys replaced OK"
+      - name: Apply custom patches
+        run: python3 apply_patches.py
       - name: Build
         run: ./gradlew :TMessagesProj_App:assembleAfatRelease --build-cache --parallel -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g"
       - uses: actions/upload-artifact@v4
