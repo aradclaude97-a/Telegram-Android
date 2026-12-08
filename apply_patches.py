@@ -63,6 +63,22 @@ public class SpecialContacts {
         lastOnline.remove(userId);
     }
 
+    public static boolean isEnabled() {
+        return prefs().getBoolean("enabled", false);
+    }
+
+    public static void setEnabled(boolean value) {
+        prefs().edit().putBoolean("enabled", value).apply();
+    }
+
+    public static boolean isOptionOn(String key) {
+        return prefs().getBoolean("opt_" + key, true);
+    }
+
+    public static void setOption(String key, boolean value) {
+        prefs().edit().putBoolean("opt_" + key, value).apply();
+    }
+
     public static int getUnread() {
         return prefs().getInt("unread", 0);
     }
@@ -88,7 +104,7 @@ public class SpecialContacts {
 
     public static void onStatus(int account, long userId, TLRPC.UserStatus status) {
         try {
-            if (status == null || !isSpecial(userId)) {
+            if (status == null || !isEnabled() || !isOptionOn("status") || !isSpecial(userId)) {
                 return;
             }
             boolean online = status instanceof TLRPC.TL_userStatusOnline;
@@ -107,7 +123,7 @@ public class SpecialContacts {
 
     public static void onPhoto(int account, long userId) {
         try {
-            if (isSpecial(userId)) {
+            if (isEnabled() && isOptionOn("photo") && isSpecial(userId)) {
                 post(account, userId, "عکس پروفایلش را تغییر داد");
             }
         } catch (Throwable ignore) {}
@@ -115,7 +131,7 @@ public class SpecialContacts {
 
     public static void onPhone(int account, long userId, String phone) {
         try {
-            if (isSpecial(userId)) {
+            if (isEnabled() && isOptionOn("phone") && isSpecial(userId)) {
                 post(account, userId, "شمارهاش تغییر کرد" + (phone != null && phone.length() > 0 ? ": +" + phone : ""));
             }
         } catch (Throwable ignore) {}
@@ -151,26 +167,262 @@ MARKER = "// [custom] special contacts"
 
 SPECIAL_ITEM = '''io.add(R.drawable.msg_contacts, "مخاطبین خاص", () -> {
     SpecialContacts.clearUnread();
-    Bundle specialArgs = new Bundle();
-    specialArgs.putBoolean("onlyUsers", true);
-    specialArgs.putBoolean("destroyAfterSelect", true);
-    specialArgs.putBoolean("returnAsResult", true);
-    specialArgs.putBoolean("needFinishFragment", false);
-    specialArgs.putBoolean("allowSelf", false);
-    specialArgs.putBoolean("allowBots", false);
-    ContactsActivity specialPicker = new ContactsActivity(specialArgs);
-    specialPicker.setDelegate((pickedUser, pickedParam, pickedActivity) -> {
-        String pickedName = UserObject.getUserName(pickedUser);
-        if (SpecialContacts.isSpecial(pickedUser.id)) {
-            SpecialContacts.remove(pickedUser.id);
-            Toast.makeText(getContext(), pickedName + " از مخاطبین خاص حذف شد", Toast.LENGTH_SHORT).show();
-        } else {
-            SpecialContacts.add(pickedUser.id);
-            Toast.makeText(getContext(), pickedName + " به مخاطبین خاص اضافه شد", Toast.LENGTH_SHORT).show();
-        }
-    });
-    presentFragment(specialPicker);
+    presentFragment(new SpecialContactsActivity());
 });
+'''
+
+ACTIVITY_JAVA = '''package org.telegram.ui;
+
+import static org.telegram.messenger.AndroidUtilities.dp;
+import static org.telegram.messenger.LocaleController.getString;
+
+import android.content.Context;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.CheckBox;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Switch;
+import android.widget.TextView;
+
+import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.LocaleController;
+import org.telegram.messenger.R;
+import org.telegram.messenger.SpecialContacts;
+import org.telegram.messenger.UserObject;
+import org.telegram.tgnet.TLRPC;
+import org.telegram.ui.ActionBar.ActionBar;
+import org.telegram.ui.ActionBar.AlertDialog;
+import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Cells.UserCell;
+import org.telegram.ui.Components.LayoutHelper;
+
+import java.util.ArrayList;
+
+public class SpecialContactsActivity extends BaseFragment {
+
+    private LinearLayout listContainer;
+
+    private GradientDrawable roundBg(int color) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(24));
+        return g;
+    }
+
+    private TextView makeText(Context context, String text, int sizeSp, boolean bold, int color) {
+        TextView t = new TextView(context);
+        t.setText(text);
+        t.setTextSize(sizeSp);
+        t.setTextColor(color);
+        if (bold) {
+            t.setTypeface(AndroidUtilities.bold());
+        }
+        t.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
+        return t;
+    }
+
+    @Override
+    public View createView(Context context) {
+        actionBar.setBackButtonImage(R.drawable.ic_ab_back);
+        actionBar.setAllowOverlayTitle(true);
+        actionBar.setTitle("مخاطب خاص");
+        actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
+            @Override
+            public void onItemClick(int id) {
+                if (id == -1) {
+                    finishFragment();
+                } else if (id == 1) {
+                    showSettingsDialog();
+                }
+            }
+        });
+        actionBar.createMenu().addItem(1, R.drawable.msg_settings_old);
+
+        final int white = Theme.getColor(Theme.key_windowBackgroundWhite);
+        final int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText);
+        final int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
+
+        FrameLayout root = new FrameLayout(context);
+        root.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray));
+        fragmentView = root;
+
+        ScrollView scroll = new ScrollView(context);
+        scroll.setFillViewport(true);
+        root.addView(scroll, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+
+        LinearLayout content = new LinearLayout(context);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(12), dp(12), dp(12), dp(110));
+        scroll.addView(content, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // card 1: on/off switch and explanation
+        FrameLayout card1 = new FrameLayout(context);
+        card1.setBackground(roundBg(white));
+        card1.setPadding(dp(16), dp(14), dp(16), dp(16));
+
+        LinearLayout texts = new LinearLayout(context);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.addView(makeText(context, "فعال کردن مخاطب خاص", 17, true, black));
+        TextView desc = makeText(context, "افزودن مخاطب با دکمه (+). هنگامی که مخاطب خاص شما آنلاین یا آفلاین شود، عکس یا شماره‌اش را تغییر دهد، اعلان نشان می‌دهد.\\n\\nتوجه: برای دریافت اعلان، برنامه باید در حال اجرا باشد و مصرف باتری آن روی «بدون محدودیت» تنظیم شده باشد.", 14, false, gray);
+        desc.setPadding(0, dp(6), 0, 0);
+        texts.addView(desc);
+        card1.addView(texts, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP,
+                LocaleController.isRTL ? 70 : 0, 0, LocaleController.isRTL ? 0 : 70, 0));
+
+        Switch sw = new Switch(context);
+        sw.setChecked(SpecialContacts.isEnabled());
+        sw.setOnCheckedChangeListener((button, checked) -> SpecialContacts.setEnabled(checked));
+        card1.addView(sw, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT,
+                Gravity.TOP | (LocaleController.isRTL ? Gravity.LEFT : Gravity.RIGHT), 0, 4, 0, 0));
+        content.addView(card1, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // card 2: the list
+        listContainer = new LinearLayout(context);
+        listContainer.setOrientation(LinearLayout.VERTICAL);
+        listContainer.setBackground(roundBg(white));
+        listContainer.setMinimumHeight(dp(320));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(12);
+        content.addView(listContainer, lp);
+
+        // add button
+        FrameLayout fab = new FrameLayout(context);
+        GradientDrawable fabBg = new GradientDrawable();
+        fabBg.setShape(GradientDrawable.OVAL);
+        fabBg.setColor(0xFF4CAF50);
+        fab.setBackground(fabBg);
+        fab.setElevation(dp(6));
+        TextView plus = new TextView(context);
+        plus.setText("+");
+        plus.setTextColor(0xFFFFFFFF);
+        plus.setTextSize(34);
+        plus.setGravity(Gravity.CENTER);
+        fab.addView(plus, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.CENTER));
+        fab.setOnClickListener(v -> openPicker());
+        root.addView(fab, LayoutHelper.createFrame(58, 58, Gravity.BOTTOM | (LocaleController.isRTL ? Gravity.LEFT : Gravity.RIGHT), 20, 0, 20, 28));
+
+        refreshList();
+        return fragmentView;
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        refreshList();
+    }
+
+    private void refreshList() {
+        if (listContainer == null) {
+            return;
+        }
+        listContainer.removeAllViews();
+        Context context = listContainer.getContext();
+        final int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText);
+
+        ArrayList<Long> ids = new ArrayList<>();
+        for (String s : SpecialContacts.getAll()) {
+            try {
+                ids.add(Long.parseLong(s));
+            } catch (Exception ignore) {}
+        }
+
+        if (ids.isEmpty()) {
+            listContainer.setGravity(Gravity.CENTER);
+            TextView emoji = new TextView(context);
+            emoji.setText("🕵️");
+            emoji.setTextSize(64);
+            emoji.setGravity(Gravity.CENTER);
+            listContainer.addView(emoji, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            TextView label = makeText(context, "لیست خالی است", 20, true, black);
+            label.setGravity(Gravity.CENTER);
+            label.setPadding(0, dp(16), 0, 0);
+            listContainer.addView(label, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            return;
+        }
+
+        listContainer.setGravity(Gravity.TOP);
+        for (int i = 0; i < ids.size(); i++) {
+            final long id = ids.get(i);
+            final TLRPC.User user = getMessagesController().getUser(id);
+            if (user != null) {
+                UserCell cell = new UserCell(context, 0, 0, false);
+                cell.setData(user, null, null, 0, i != ids.size() - 1);
+                cell.setOnClickListener(v -> confirmRemove(id, user));
+                listContainer.addView(cell, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            } else {
+                TextView row = makeText(context, "کاربر " + id, 16, false, black);
+                row.setPadding(dp(16), dp(16), dp(16), dp(16));
+                row.setOnClickListener(v -> confirmRemove(id, null));
+                listContainer.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
+        }
+    }
+
+    private void openPicker() {
+        Bundle args = new Bundle();
+        args.putBoolean("onlyUsers", true);
+        args.putBoolean("destroyAfterSelect", true);
+        args.putBoolean("returnAsResult", true);
+        args.putBoolean("needFinishFragment", true);
+        args.putBoolean("allowSelf", false);
+        args.putBoolean("allowBots", false);
+        ContactsActivity picker = new ContactsActivity(args);
+        picker.setDelegate((pickedUser, pickedParam, pickedActivity) -> {
+            if (!SpecialContacts.isSpecial(pickedUser.id)) {
+                SpecialContacts.add(pickedUser.id);
+            }
+        });
+        presentFragment(picker);
+    }
+
+    private void confirmRemove(final long id, TLRPC.User user) {
+        if (getParentActivity() == null) {
+            return;
+        }
+        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
+        builder.setTitle("حذف از مخاطبین خاص");
+        builder.setMessage((user != null ? UserObject.getUserName(user) : String.valueOf(id)) + " از مخاطبین خاص حذف شود؟");
+        builder.setPositiveButton(getString(R.string.Delete), (dialog, which) -> {
+            SpecialContacts.remove(id);
+            refreshList();
+        });
+        builder.setNegativeButton(getString(R.string.Cancel), null);
+        showDialog(builder.create());
+    }
+
+    private CheckBox makeCheck(Context context, String label, final String key) {
+        CheckBox cb = new CheckBox(context);
+        cb.setText(label);
+        cb.setChecked(SpecialContacts.isOptionOn(key));
+        cb.setTextColor(Theme.getColor(Theme.key_dialogTextBlack));
+        cb.setOnCheckedChangeListener((button, checked) -> SpecialContacts.setOption(key, checked));
+        return cb;
+    }
+
+    private void showSettingsDialog() {
+        if (getParentActivity() == null) {
+            return;
+        }
+        Context context = getParentActivity();
+        LinearLayout box = new LinearLayout(context);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), dp(8));
+        box.addView(makeCheck(context, "آنلاین و آفلاین شدن", "status"));
+        box.addView(makeCheck(context, "تغییر عکس پروفایل", "photo"));
+        box.addView(makeCheck(context, "تغییر شماره", "phone"));
+        AlertDialog.Builder builder = new AlertDialog.Builder(context);
+        builder.setTitle("تنظیمات اعلان");
+        builder.setView(box);
+        builder.setPositiveButton(getString(R.string.OK), null);
+        showDialog(builder.create());
+    }
+}
 '''
 
 AFTER_CALLS = '''
@@ -257,7 +509,8 @@ def patch_messages_controller():
 def main():
     os.makedirs(os.path.dirname(SPECIAL), exist_ok=True)
     write(SPECIAL, SPECIAL_JAVA)
-    print("wrote SpecialContacts.java")
+    write(os.path.join(JAVA, "ui/SpecialContactsActivity.java"), ACTIVITY_JAVA)
+    print("wrote SpecialContacts.java and SpecialContactsActivity.java")
     patch_dialogs()
     patch_messages_controller()
 
