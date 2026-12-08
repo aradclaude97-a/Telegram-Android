@@ -10,8 +10,9 @@ JAVA = os.path.join(ROOT, "TMessagesProj/src/main/java/org/telegram")
 DIALOGS = os.path.join(JAVA, "ui/DialogsActivity.java")
 MSGCTRL = os.path.join(JAVA, "messenger/MessagesController.java")
 SPECIAL = os.path.join(JAVA, "messenger/SpecialContacts.java")
+ACTIVITY = os.path.join(JAVA, "ui/SpecialContactsActivity.java")
 
-SPECIAL_JAVA = '''package org.telegram.messenger;
+SPECIAL_JAVA = r'''package org.telegram.messenger;
 
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -20,10 +21,14 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.media.AudioAttributes;
+import android.net.Uri;
 import android.os.Build;
 
 import org.telegram.tgnet.TLRPC;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Set;
@@ -31,7 +36,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 public class SpecialContacts {
 
-    private static final String CHANNEL_ID = "special_contacts_channel";
+    private static final String CHANNEL_PREFIX = "special_contacts_v";
     private static final AtomicInteger notificationId = new AtomicInteger(910000);
     private static final HashMap<Long, Boolean> lastOnline = new HashMap<>();
 
@@ -41,6 +46,8 @@ public class SpecialContacts {
     private static SharedPreferences prefs() {
         return ApplicationLoader.applicationContext.getSharedPreferences("special_contacts", Context.MODE_PRIVATE);
     }
+
+    // ---- list of special contacts ----
 
     public static Set<String> getAll() {
         return new HashSet<>(prefs().getStringSet("ids", new HashSet<>()));
@@ -63,6 +70,8 @@ public class SpecialContacts {
         lastOnline.remove(userId);
     }
 
+    // ---- switches and options ----
+
     public static boolean isEnabled() {
         return prefs().getBoolean("enabled", false);
     }
@@ -71,13 +80,52 @@ public class SpecialContacts {
         prefs().edit().putBoolean("enabled", value).apply();
     }
 
-    public static boolean isOptionOn(String key) {
-        return prefs().getBoolean("opt_" + key, true);
+    /** key: status, photo or phone. Per contact, on by default. */
+    public static boolean isContactOptionOn(long userId, String key) {
+        return prefs().getBoolean("opt_" + userId + "_" + key, true);
     }
 
-    public static void setOption(String key, boolean value) {
-        prefs().edit().putBoolean("opt_" + key, value).apply();
+    public static void setContactOption(long userId, String key, boolean value) {
+        prefs().edit().putBoolean("opt_" + userId + "_" + key, value).apply();
     }
+
+    // ---- sound and vibration ----
+
+    public static boolean isVibrate() {
+        return prefs().getBoolean("vibrate", true);
+    }
+
+    public static void setVibrate(boolean value) {
+        prefs().edit().putBoolean("vibrate", value).apply();
+        bumpChannel();
+    }
+
+    /** "default", "silent" or a ringtone uri. */
+    public static String getSound() {
+        return prefs().getString("sound", "default");
+    }
+
+    public static void setSound(String value) {
+        prefs().edit().putString("sound", value).apply();
+        bumpChannel();
+    }
+
+    /** Notification channel sound and vibration cannot be changed after creation, so a new channel is used. */
+    private static void bumpChannel() {
+        try {
+            SharedPreferences p = prefs();
+            int ver = p.getInt("channel_ver", 1);
+            if (Build.VERSION.SDK_INT >= 26) {
+                NotificationManager nm = (NotificationManager) ApplicationLoader.applicationContext.getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) {
+                    nm.deleteNotificationChannel(CHANNEL_PREFIX + ver);
+                }
+            }
+            p.edit().putInt("channel_ver", ver + 1).apply();
+        } catch (Throwable ignore) {}
+    }
+
+    // ---- unread counter (dot on the three-dots button) ----
 
     public static int getUnread() {
         return prefs().getInt("unread", 0);
@@ -102,9 +150,58 @@ public class SpecialContacts {
         fireChanged();
     }
 
+    // ---- history ----
+
+    public static void log(long userId, String type) {
+        try {
+            String old = prefs().getString("hist_" + userId, "");
+            String line = System.currentTimeMillis() + "|" + type;
+            String all = old.isEmpty() ? line : old + "\n" + line;
+            String[] parts = all.split("\n");
+            if (parts.length > 150) {
+                StringBuilder sb = new StringBuilder();
+                for (int i = parts.length - 150; i < parts.length; i++) {
+                    if (sb.length() > 0) {
+                        sb.append('\n');
+                    }
+                    sb.append(parts[i]);
+                }
+                all = sb.toString();
+            }
+            prefs().edit().putString("hist_" + userId, all).apply();
+        } catch (Throwable ignore) {}
+    }
+
+    /** Newest first. Each item is {millis, type}. */
+    public static ArrayList<String[]> getHistory(long userId) {
+        ArrayList<String[]> res = new ArrayList<>();
+        String all = prefs().getString("hist_" + userId, "");
+        if (all.isEmpty()) {
+            return res;
+        }
+        String[] parts = all.split("\n");
+        for (int i = parts.length - 1; i >= 0; i--) {
+            int idx = parts[i].indexOf('|');
+            if (idx > 0) {
+                res.add(new String[]{parts[i].substring(0, idx), parts[i].substring(idx + 1)});
+            }
+        }
+        return res;
+    }
+
+    public static void clearHistory(long userId) {
+        prefs().edit().remove("hist_" + userId).apply();
+    }
+
+    // ---- events from MessagesController ----
+
+    private static boolean shouldNotify(long userId, String key) {
+        return isEnabled() && isContactOptionOn(userId, key);
+    }
+
     public static void onStatus(int account, long userId, TLRPC.UserStatus status) {
         try {
-            if (status == null || !isEnabled() || !isOptionOn("status") || !isSpecial(userId)) {
+            if (status == null || !isSpecial(userId)) {
                 return;
             }
             boolean online = status instanceof TLRPC.TL_userStatusOnline;
@@ -117,13 +214,20 @@ public class SpecialContacts {
                 return;
             }
             lastOnline.put(userId, online);
-            post(account, userId, online ? "آنلاین شد" : "آفلاین شد");
+            log(userId, online ? "online" : "offline");
+            if (shouldNotify(userId, "status")) {
+                post(account, userId, online ? "آنلاین شد" : "آفلاین شد");
+            }
         } catch (Throwable ignore) {}
     }
 
     public static void onPhoto(int account, long userId) {
         try {
-            if (isEnabled() && isOptionOn("photo") && isSpecial(userId)) {
+            if (!isSpecial(userId)) {
+                return;
+            }
+            log(userId, "photo");
+            if (shouldNotify(userId, "photo")) {
                 post(account, userId, "عکس پروفایلش را تغییر داد");
             }
         } catch (Throwable ignore) {}
@@ -131,54 +235,104 @@ public class SpecialContacts {
 
     public static void onPhone(int account, long userId, String phone) {
         try {
-            if (isEnabled() && isOptionOn("phone") && isSpecial(userId)) {
-                post(account, userId, "شمارهاش تغییر کرد" + (phone != null && phone.length() > 0 ? ": +" + phone : ""));
+            if (!isSpecial(userId)) {
+                return;
+            }
+            log(userId, "phone:" + (phone != null ? phone : ""));
+            if (shouldNotify(userId, "phone")) {
+                post(account, userId, "شماره‌اش تغییر کرد" + (phone != null && phone.length() > 0 ? ": +" + phone : ""));
             }
         } catch (Throwable ignore) {}
     }
 
+    // ---- notifications ----
+
     private static void post(int account, long userId, String text) {
-        Context ctx = ApplicationLoader.applicationContext;
         TLRPC.User user = MessagesController.getInstance(account).getUser(userId);
         String name = user != null ? UserObject.getUserName(user) : String.valueOf(userId);
+        if (show(name, text)) {
+            addUnread();
+        }
+    }
 
-        NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-        if (nm == null) {
-            return;
+    public static boolean postTest() {
+        return show("اعلان آزمایشی", "اگر این پیام را می‌بینید، اعلان‌ها کار می‌کنند");
+    }
+
+    /** Returns false if the notification could not be shown (for example permission is missing). */
+    public static boolean show(String title, String text) {
+        try {
+            Context ctx = ApplicationLoader.applicationContext;
+            if (Build.VERSION.SDK_INT >= 33 && ctx.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+                return false;
+            }
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null || (Build.VERSION.SDK_INT >= 24 && !nm.areNotificationsEnabled())) {
+                return false;
+            }
+            long[] pattern = new long[]{0, 300, 200, 300};
+            String sound = getSound();
+            boolean vibrate = isVibrate();
+            String channelId = CHANNEL_PREFIX + prefs().getInt("channel_ver", 1);
+
+            if (Build.VERSION.SDK_INT >= 26) {
+                NotificationChannel ch = new NotificationChannel(channelId, "مخاطبین خاص", NotificationManager.IMPORTANCE_HIGH);
+                ch.enableVibration(vibrate);
+                if (vibrate) {
+                    ch.setVibrationPattern(pattern);
+                }
+                if ("silent".equals(sound)) {
+                    ch.setSound(null, null);
+                } else if (!"default".equals(sound)) {
+                    ch.setSound(Uri.parse(sound), new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build());
+                }
+                nm.createNotificationChannel(ch);
+            }
+
+            Intent intent = ctx.getPackageManager().getLaunchIntentForPackage(ctx.getPackageName());
+            PendingIntent pi = PendingIntent.getActivity(ctx, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(ctx, channelId) : new Notification.Builder(ctx);
+            b.setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setContentTitle(title)
+                    .setContentText(text)
+                    .setAutoCancel(true)
+                    .setContentIntent(pi);
+            if (Build.VERSION.SDK_INT < 26) {
+                if (vibrate) {
+                    b.setVibrate(pattern);
+                }
+                if ("default".equals(sound)) {
+                    b.setDefaults(Notification.DEFAULT_SOUND);
+                } else if (!"silent".equals(sound)) {
+                    b.setSound(Uri.parse(sound));
+                }
+            }
+            nm.notify(notificationId.incrementAndGet(), b.build());
+            return true;
+        } catch (Throwable t) {
+            return false;
         }
-        if (Build.VERSION.SDK_INT >= 26) {
-            nm.createNotificationChannel(new NotificationChannel(CHANNEL_ID, "مخاطبین خاص", NotificationManager.IMPORTANCE_HIGH));
-        }
-        Intent intent = ctx.getPackageManager().getLaunchIntentForPackage(ctx.getPackageName());
-        PendingIntent pi = PendingIntent.getActivity(ctx, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(ctx, CHANNEL_ID) : new Notification.Builder(ctx);
-        b.setSmallIcon(android.R.drawable.ic_dialog_info)
-                .setContentTitle(name)
-                .setContentText(text)
-                .setAutoCancel(true)
-                .setContentIntent(pi);
-        nm.notify(notificationId.incrementAndGet(), b.build());
-        addUnread();
     }
 }
 '''
 
-MARKER = "// [custom] special contacts"
-
-SPECIAL_ITEM = '''io.add(R.drawable.msg_contacts, "مخاطبین خاص", () -> {
-    SpecialContacts.clearUnread();
-    presentFragment(new SpecialContactsActivity());
-});
-'''
-
-ACTIVITY_JAVA = '''package org.telegram.ui;
+ACTIVITY_JAVA = r'''package org.telegram.ui;
 
 import static org.telegram.messenger.AndroidUtilities.dp;
 import static org.telegram.messenger.LocaleController.getString;
 
+import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.drawable.GradientDrawable;
+import android.media.Ringtone;
+import android.media.RingtoneManager;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -188,6 +342,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
@@ -203,6 +358,8 @@ import org.telegram.ui.Cells.UserCell;
 import org.telegram.ui.Components.LayoutHelper;
 
 import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Locale;
 
 public class SpecialContactsActivity extends BaseFragment {
 
@@ -246,7 +403,6 @@ public class SpecialContactsActivity extends BaseFragment {
 
         final int white = Theme.getColor(Theme.key_windowBackgroundWhite);
         final int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText);
-        final int gray = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText);
 
         FrameLayout root = new FrameLayout(context);
         root.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray));
@@ -261,25 +417,22 @@ public class SpecialContactsActivity extends BaseFragment {
         content.setPadding(dp(12), dp(12), dp(12), dp(110));
         scroll.addView(content, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // card 1: on/off switch and explanation
+        // card 1: on/off switch
         FrameLayout card1 = new FrameLayout(context);
         card1.setBackground(roundBg(white));
-        card1.setPadding(dp(16), dp(14), dp(16), dp(16));
-
-        LinearLayout texts = new LinearLayout(context);
-        texts.setOrientation(LinearLayout.VERTICAL);
-        texts.addView(makeText(context, "فعال کردن مخاطب خاص", 17, true, black));
-        TextView desc = makeText(context, "افزودن مخاطب با دکمه (+). هنگامی که مخاطب خاص شما آنلاین یا آفلاین شود، عکس یا شماره‌اش را تغییر دهد، اعلان نشان می‌دهد.\\n\\nتوجه: برای دریافت اعلان، برنامه باید در حال اجرا باشد و مصرف باتری آن روی «بدون محدودیت» تنظیم شده باشد.", 14, false, gray);
-        desc.setPadding(0, dp(6), 0, 0);
-        texts.addView(desc);
-        card1.addView(texts, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP,
-                LocaleController.isRTL ? 70 : 0, 0, LocaleController.isRTL ? 0 : 70, 0));
-
+        card1.setPadding(dp(16), dp(18), dp(16), dp(18));
+        card1.addView(makeText(context, "فعال کردن مخاطب خاص", 17, true, black), LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT,
+                Gravity.CENTER_VERTICAL, LocaleController.isRTL ? 70 : 0, 0, LocaleController.isRTL ? 0 : 70, 0));
         Switch sw = new Switch(context);
         sw.setChecked(SpecialContacts.isEnabled());
-        sw.setOnCheckedChangeListener((button, checked) -> SpecialContacts.setEnabled(checked));
+        sw.setOnCheckedChangeListener((button, checked) -> {
+            SpecialContacts.setEnabled(checked);
+            if (checked) {
+                ensureNotificationPermission();
+            }
+        });
         card1.addView(sw, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT,
-                Gravity.TOP | (LocaleController.isRTL ? Gravity.LEFT : Gravity.RIGHT), 0, 4, 0, 0));
+                Gravity.CENTER_VERTICAL | (LocaleController.isRTL ? Gravity.LEFT : Gravity.RIGHT), 0, 0, 0, 0));
         content.addView(card1, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // card 2: the list
@@ -291,11 +444,11 @@ public class SpecialContactsActivity extends BaseFragment {
         lp.topMargin = dp(12);
         content.addView(listContainer, lp);
 
-        // add button
+        // add button (same blue as the new message button)
         FrameLayout fab = new FrameLayout(context);
         GradientDrawable fabBg = new GradientDrawable();
         fabBg.setShape(GradientDrawable.OVAL);
-        fabBg.setColor(0xFF4CAF50);
+        fabBg.setColor(Theme.getColor(Theme.key_chats_actionBackground));
         fab.setBackground(fabBg);
         fab.setElevation(dp(6));
         TextView plus = new TextView(context);
@@ -315,6 +468,13 @@ public class SpecialContactsActivity extends BaseFragment {
     public void onResume() {
         super.onResume();
         refreshList();
+    }
+
+    private void ensureNotificationPermission() {
+        Activity a = getParentActivity();
+        if (a != null && Build.VERSION.SDK_INT >= 33 && a.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+            a.requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 3101);
+        }
     }
 
     private void refreshList() {
@@ -353,12 +513,12 @@ public class SpecialContactsActivity extends BaseFragment {
             if (user != null) {
                 UserCell cell = new UserCell(context, 0, 0, false);
                 cell.setData(user, null, null, 0, i != ids.size() - 1);
-                cell.setOnClickListener(v -> confirmRemove(id, user));
+                cell.setOnClickListener(v -> showContactMenu(id, user));
                 listContainer.addView(cell, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             } else {
                 TextView row = makeText(context, "کاربر " + id, 16, false, black);
                 row.setPadding(dp(16), dp(16), dp(16), dp(16));
-                row.setOnClickListener(v -> confirmRemove(id, null));
+                row.setOnClickListener(v -> showContactMenu(id, null));
                 listContainer.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             }
         }
@@ -381,13 +541,37 @@ public class SpecialContactsActivity extends BaseFragment {
         presentFragment(picker);
     }
 
+    private String nameOf(long id, TLRPC.User user) {
+        return user != null ? UserObject.getUserName(user) : String.valueOf(id);
+    }
+
+    // ---- menu shown when a special contact is tapped ----
+
+    private void showContactMenu(final long id, final TLRPC.User user) {
+        if (getParentActivity() == null) {
+            return;
+        }
+        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
+        builder.setTitle(nameOf(id, user));
+        builder.setItems(new CharSequence[]{"تاریخچه", "تنظیمات", "حذف"}, (dialog, which) -> {
+            if (which == 0) {
+                showHistory(id, user);
+            } else if (which == 1) {
+                showContactSettings(id, user);
+            } else {
+                confirmRemove(id, user);
+            }
+        });
+        showDialog(builder.create());
+    }
+
     private void confirmRemove(final long id, TLRPC.User user) {
         if (getParentActivity() == null) {
             return;
         }
         AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
         builder.setTitle("حذف از مخاطبین خاص");
-        builder.setMessage((user != null ? UserObject.getUserName(user) : String.valueOf(id)) + " از مخاطبین خاص حذف شود؟");
+        builder.setMessage(nameOf(id, user) + " از مخاطبین خاص حذف شود؟");
         builder.setPositiveButton(getString(R.string.Delete), (dialog, which) -> {
             SpecialContacts.remove(id);
             refreshList();
@@ -396,16 +580,15 @@ public class SpecialContactsActivity extends BaseFragment {
         showDialog(builder.create());
     }
 
-    private CheckBox makeCheck(Context context, String label, final String key) {
+    private CheckBox makeCheck(Context context, String label, boolean checked) {
         CheckBox cb = new CheckBox(context);
         cb.setText(label);
-        cb.setChecked(SpecialContacts.isOptionOn(key));
+        cb.setChecked(checked);
         cb.setTextColor(Theme.getColor(Theme.key_dialogTextBlack));
-        cb.setOnCheckedChangeListener((button, checked) -> SpecialContacts.setOption(key, checked));
         return cb;
     }
 
-    private void showSettingsDialog() {
+    private void showContactSettings(final long id, TLRPC.User user) {
         if (getParentActivity() == null) {
             return;
         }
@@ -413,16 +596,214 @@ public class SpecialContactsActivity extends BaseFragment {
         LinearLayout box = new LinearLayout(context);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(8), dp(20), dp(8));
-        box.addView(makeCheck(context, "آنلاین و آفلاین شدن", "status"));
-        box.addView(makeCheck(context, "تغییر عکس پروفایل", "photo"));
-        box.addView(makeCheck(context, "تغییر شماره", "phone"));
+        CheckBox status = makeCheck(context, "آنلاین و آفلاین شدن", SpecialContacts.isContactOptionOn(id, "status"));
+        CheckBox photo = makeCheck(context, "تغییر عکس پروفایل", SpecialContacts.isContactOptionOn(id, "photo"));
+        CheckBox phone = makeCheck(context, "تغییر شماره", SpecialContacts.isContactOptionOn(id, "phone"));
+        status.setOnCheckedChangeListener((button, checked) -> SpecialContacts.setContactOption(id, "status", checked));
+        photo.setOnCheckedChangeListener((button, checked) -> SpecialContacts.setContactOption(id, "photo", checked));
+        phone.setOnCheckedChangeListener((button, checked) -> SpecialContacts.setContactOption(id, "phone", checked));
+        box.addView(status);
+        box.addView(photo);
+        box.addView(phone);
+        AlertDialog.Builder builder = new AlertDialog.Builder(context);
+        builder.setTitle("اعلان‌های " + nameOf(id, user));
+        builder.setView(box);
+        builder.setPositiveButton(getString(R.string.OK), null);
+        showDialog(builder.create());
+    }
+
+    // ---- history ----
+
+    private static int[] toJalali(int gy, int gm, int gd) {
+        int[] gdm = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
+        int gy2 = (gm > 2) ? (gy + 1) : gy;
+        int days = 355666 + (365 * gy) + ((gy2 + 3) / 4) - ((gy2 + 99) / 100) + ((gy2 + 399) / 400) + gd + gdm[gm - 1];
+        int jy = -1595 + (33 * (days / 12053));
+        days %= 12053;
+        jy += 4 * (days / 1461);
+        days %= 1461;
+        if (days > 365) {
+            jy += (days - 1) / 365;
+            days = (days - 1) % 365;
+        }
+        int jm;
+        int jd;
+        if (days < 186) {
+            jm = 1 + days / 31;
+            jd = 1 + (days % 31);
+        } else {
+            jm = 7 + (days - 186) / 30;
+            jd = 1 + ((days - 186) % 30);
+        }
+        return new int[]{jy, jm, jd};
+    }
+
+    private static String formatTime(long millis) {
+        Calendar cal = Calendar.getInstance();
+        cal.setTimeInMillis(millis);
+        int[] j = toJalali(cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1, cal.get(Calendar.DAY_OF_MONTH));
+        return String.format(Locale.US, "%04d/%02d/%02d  %02d:%02d:%02d", j[0], j[1], j[2],
+                cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE), cal.get(Calendar.SECOND));
+    }
+
+    private String describe(String type) {
+        if ("online".equals(type)) {
+            return "آنلاین شد";
+        } else if ("offline".equals(type)) {
+            return "آفلاین شد";
+        } else if ("photo".equals(type)) {
+            return "عکس پروفایل را تغییر داد";
+        } else if (type.startsWith("phone")) {
+            String rest = type.length() > 6 ? type.substring(6) : "";
+            return "شماره تغییر کرد" + (rest.isEmpty() ? "" : " (+" + rest + ")");
+        }
+        return type;
+    }
+
+    private void showHistory(final long id, TLRPC.User user) {
+        if (getParentActivity() == null) {
+            return;
+        }
+        Context context = getParentActivity();
+        ArrayList<String[]> items = SpecialContacts.getHistory(id);
+        StringBuilder sb = new StringBuilder();
+        if (items.isEmpty()) {
+            sb.append("هنوز رویدادی ثبت نشده است.");
+        }
+        for (String[] item : items) {
+            long t;
+            try {
+                t = Long.parseLong(item[0]);
+            } catch (Exception e) {
+                continue;
+            }
+            sb.append(formatTime(t)).append("   ").append(describe(item[1])).append("\n");
+        }
+        TextView tv = new TextView(context);
+        tv.setText(sb.toString());
+        tv.setTextSize(15);
+        tv.setTextColor(Theme.getColor(Theme.key_dialogTextBlack));
+        tv.setPadding(dp(24), dp(8), dp(24), dp(8));
+        tv.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
+        ScrollView sv = new ScrollView(context);
+        sv.addView(tv);
+        AlertDialog.Builder builder = new AlertDialog.Builder(context);
+        builder.setTitle("تاریخچه " + nameOf(id, user));
+        builder.setView(sv);
+        builder.setPositiveButton(getString(R.string.OK), null);
+        builder.setNeutralButton("پاک کردن", (dialog, which) -> SpecialContacts.clearHistory(id));
+        showDialog(builder.create());
+    }
+
+    // ---- sound and vibration (gear icon) ----
+
+    private String soundLabel() {
+        String s = SpecialContacts.getSound();
+        if ("default".equals(s)) {
+            return "پیش‌فرض";
+        } else if ("silent".equals(s)) {
+            return "بدون صدا";
+        }
+        return "انتخاب‌شده";
+    }
+
+    private void showSettingsDialog() {
+        if (getParentActivity() == null) {
+            return;
+        }
+        final Context context = getParentActivity();
+        final int black = Theme.getColor(Theme.key_dialogTextBlack);
+        LinearLayout box = new LinearLayout(context);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), dp(8));
+
+        CheckBox vibrate = makeCheck(context, "لرزش", SpecialContacts.isVibrate());
+        vibrate.setOnCheckedChangeListener((button, checked) -> SpecialContacts.setVibrate(checked));
+        box.addView(vibrate);
+
+        TextView sound = makeText(context, "صدای اعلان: " + soundLabel(), 16, false, black);
+        sound.setPadding(dp(4), dp(14), dp(4), dp(14));
+        sound.setOnClickListener(v -> showSoundPicker());
+        box.addView(sound);
+
+        TextView test = makeText(context, "ارسال اعلان آزمایشی", 16, false, black);
+        test.setPadding(dp(4), dp(14), dp(4), dp(14));
+        test.setOnClickListener(v -> {
+            ensureNotificationPermission();
+            if (SpecialContacts.postTest()) {
+                Toast.makeText(context, "اعلان آزمایشی ارسال شد", Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(context, "اعلان ارسال نشد. مجوز اعلان برنامه را فعال کنید", Toast.LENGTH_LONG).show();
+                try {
+                    Intent intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                    intent.putExtra(Settings.EXTRA_APP_PACKAGE, context.getPackageName());
+                    context.startActivity(intent);
+                } catch (Exception ignore) {}
+            }
+        });
+        box.addView(test);
+
         AlertDialog.Builder builder = new AlertDialog.Builder(context);
         builder.setTitle("تنظیمات اعلان");
         builder.setView(box);
         builder.setPositiveButton(getString(R.string.OK), null);
         showDialog(builder.create());
     }
+
+    private void showSoundPicker() {
+        if (getParentActivity() == null) {
+            return;
+        }
+        final Context context = getParentActivity();
+        final ArrayList<String> titles = new ArrayList<>();
+        final ArrayList<String> uris = new ArrayList<>();
+        titles.add("پیش‌فرض");
+        uris.add("default");
+        titles.add("بدون صدا");
+        uris.add("silent");
+        Cursor cursor = null;
+        try {
+            RingtoneManager rm = new RingtoneManager(context);
+            rm.setType(RingtoneManager.TYPE_NOTIFICATION);
+            cursor = rm.getCursor();
+            while (cursor.moveToNext()) {
+                titles.add(cursor.getString(RingtoneManager.TITLE_COLUMN_INDEX));
+                uris.add(rm.getRingtoneUri(cursor.getPosition()).toString());
+            }
+        } catch (Exception ignore) {
+        } finally {
+            if (cursor != null) {
+                try {
+                    cursor.close();
+                } catch (Exception ignore) {}
+            }
+        }
+        AlertDialog.Builder builder = new AlertDialog.Builder(context);
+        builder.setTitle("صدای اعلان");
+        builder.setItems(titles.toArray(new CharSequence[0]), (dialog, which) -> {
+            String value = uris.get(which);
+            SpecialContacts.setSound(value);
+            if (!"default".equals(value) && !"silent".equals(value)) {
+                try {
+                    Ringtone ringtone = RingtoneManager.getRingtone(context, Uri.parse(value));
+                    if (ringtone != null) {
+                        ringtone.play();
+                    }
+                } catch (Exception ignore) {}
+            }
+        });
+        builder.setNegativeButton(getString(R.string.Cancel), null);
+        showDialog(builder.create());
+    }
 }
+'''
+
+MARKER = "// [custom] special contacts"
+
+SPECIAL_ITEM = '''io.add(R.drawable.msg_contacts, "مخاطبین خاص", () -> {
+    SpecialContacts.clearUnread();
+    presentFragment(new SpecialContactsActivity());
+});
 '''
 
 AFTER_CALLS = '''
@@ -461,6 +842,7 @@ def read(path):
 
 
 def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         f.write(text)
 
@@ -507,9 +889,8 @@ def patch_messages_controller():
 
 
 def main():
-    os.makedirs(os.path.dirname(SPECIAL), exist_ok=True)
     write(SPECIAL, SPECIAL_JAVA)
-    write(os.path.join(JAVA, "ui/SpecialContactsActivity.java"), ACTIVITY_JAVA)
+    write(ACTIVITY, ACTIVITY_JAVA)
     print("wrote SpecialContacts.java and SpecialContactsActivity.java")
     patch_dialogs()
     patch_messages_controller()
